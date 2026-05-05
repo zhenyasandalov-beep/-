@@ -1,0 +1,245 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+import json
+import os
+import random
+from datetime import datetime
+
+# Попробуем импортировать requests для курсов валют (опционально)
+try:
+    import requests
+    CURRENCY_API = True
+except ImportError:
+    CURRENCY_API = False
+
+
+class ExpenseManager:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Менеджер расходов")
+        self.root.geometry("900x600")
+        self.root.resizable(True, True)
+
+        self.data_file = "expenses.json"
+        self.expenses = []
+        self.load_data()
+
+        self.setup_ui()
+        self.update_treeview()
+
+    # ---------- Работа с JSON ----------
+    def load_data(self):
+        if os.path.exists(self.data_file):
+            try:
+                with open(self.data_file, "r", encoding="utf-8") as f:
+                    self.expenses = json.load(f)
+            except (json.JSONDecodeError, IOError):
+                messagebox.showerror("Ошибка", "Не удалось загрузить файл. Будет создан новый.")
+                self.expenses = []
+
+    def save_data(self):
+        with open(self.data_file, "w", encoding="utf-8") as f:
+            json.dump(self.expenses, f, ensure_ascii=False, indent=4)
+
+    # ---------- Генерация ID ----------
+    def generate_id(self):
+        return random.randint(10000, 99999)
+
+    # ---------- Валидация ----------
+    def validate_amount(self, amount_str):
+        try:
+            amount = float(amount_str)
+            if amount <= 0:
+                return False, "Сумма должна быть положительной"
+            if amount > 1_000_000:
+                return False, "Сумма не может превышать 1 000 000"
+            return True, amount
+        except ValueError:
+            return False, "Введите число (например, 150.50)"
+
+    def validate_date(self, date_str):
+        try:
+            datetime.strptime(date_str, "%Y-%m-%d")
+            return True, date_str
+        except ValueError:
+            return False, "Неверный формат. Используйте ГГГГ-ММ-ДД"
+
+    # ---------- Добавление записи ----------
+    def add_expense(self):
+        desc = self.entry_desc.get().strip()
+        amount_str = self.entry_amount.get().strip()
+        cat = self.cat_combo.get()
+        date_str = self.entry_date.get().strip()
+
+        if not desc:
+            messagebox.showwarning("Ошибка", "Введите описание")
+            return
+
+        is_valid_amount, amount_or_msg = self.validate_amount(amount_str)
+        if not is_valid_amount:
+            messagebox.showwarning("Ошибка", amount_or_msg)
+            return
+
+        is_valid_date, date_or_msg = self.validate_date(date_str)
+        if not is_valid_date:
+            messagebox.showwarning("Ошибка", date_or_msg)
+            return
+
+        if not cat:
+            messagebox.showwarning("Ошибка", "Выберите категорию")
+            return
+
+        new_id = self.generate_id()
+        # Убедимся, что ID уникален
+        while any(exp["id"] == new_id for exp in self.expenses):
+            new_id = self.generate_id()
+
+        new_expense = {
+            "id": new_id,
+            "description": desc,
+            "amount": amount_or_msg,
+            "category": cat,
+            "date": date_or_msg
+        }
+        self.expenses.append(new_expense)
+        self.save_data()
+        self.update_treeview()
+        self.clear_inputs()
+        messagebox.showinfo("Успех", f"Расход добавлен (ID: {new_id})")
+
+    # ---------- Фильтрация (по категории и от даты) ----------
+    def apply_filter(self):
+        category = self.filter_cat_combo.get()
+        date_from = self.filter_date_entry.get().strip()
+
+        filtered = self.expenses[:]
+
+        if category and category != "Все":
+            filtered = [e for e in filtered if e["category"] == category]
+
+        if date_from:
+            try:
+                datetime.strptime(date_from, "%Y-%m-%d")
+                filtered = [e for e in filtered if e["date"] >= date_from]
+            except ValueError:
+                messagebox.showwarning("Ошибка фильтра", "Неверный формат начальной даты")
+
+        self.update_treeview(filtered)
+        self.label_filter_status.config(text=f"Показано: {len(filtered)} из {len(self.expenses)}")
+
+    def reset_filter(self):
+        self.filter_cat_combo.set("Все")
+        self.filter_date_entry.delete(0, tk.END)
+        self.update_treeview()
+        self.label_filter_status.config(text=f"Показано: {len(self.expenses)} из {len(self.expenses)}")
+
+    # ---------- Отображение данных ----------
+    def update_treeview(self, data=None):
+        for row in self.tree.get_children():
+            self.tree.delete(row)
+
+        if data is None:
+            data = self.expenses
+
+        for exp in data:
+            self.tree.insert("", tk.END, values=(
+                exp["id"],
+                exp["description"],
+                exp["amount"],
+                exp["category"],
+                exp["date"]
+            ))
+
+    def clear_inputs(self):
+        self.entry_desc.delete(0, tk.END)
+        self.entry_amount.delete(0, tk.END)
+        self.cat_combo.set("")
+        self.entry_date.delete(0, tk.END)
+        self.entry_date.insert(0, datetime.now().strftime("%Y-%m-%d"))
+
+    # ---------- Опционально: курс валют (API) ----------
+    def show_exchange_rate(self):
+        if not CURRENCY_API:
+            messagebox.showinfo("Курсы валют", "Установите библиотеку requests для курсов: pip install requests")
+            return
+
+        try:
+            response = requests.get("https://api.exchangerate-api.com/v4/latest/USD")
+            data = response.json()
+            rub = data["rates"]["RUB"]
+            eur = data["rates"]["EUR"]
+            messagebox.showinfo("Курсы USD", f"1 USD = {rub:.2f} RUB\n1 USD = {eur:.2f} EUR")
+        except Exception:
+            messagebox.showerror("Ошибка", "Не удалось получить курсы валют")
+
+    # ---------- Интерфейс ----------
+    def setup_ui(self):
+        # Основные фреймы
+        input_frame = ttk.LabelFrame(self.root, text="Добавить расход", padding=10)
+        input_frame.pack(fill="x", padx=10, pady=5)
+
+        filter_frame = ttk.LabelFrame(self.root, text="Фильтр", padding=10)
+        filter_frame.pack(fill="x", padx=10, pady=5)
+
+        tree_frame = ttk.Frame(self.root)
+        tree_frame.pack(fill="both", expand=True, padx=10, pady=5)
+
+        # Поля ввода
+        ttk.Label(input_frame, text="Описание:").grid(row=0, column=0, padx=5, pady=5, sticky="e")
+        self.entry_desc = ttk.Entry(input_frame, width=30)
+        self.entry_desc.grid(row=0, column=1, padx=5, pady=5)
+
+        ttk.Label(input_frame, text="Сумма:").grid(row=0, column=2, padx=5, pady=5, sticky="e")
+        self.entry_amount = ttk.Entry(input_frame, width=15)
+        self.entry_amount.grid(row=0, column=3, padx=5, pady=5)
+
+        ttk.Label(input_frame, text="Категория:").grid(row=1, column=0, padx=5, pady=5, sticky="e")
+        self.cat_combo = ttk.Combobox(input_frame, values=["Еда", "Транспорт", "Развлечения", "Здоровье", "Другое"], width=20)
+        self.cat_combo.grid(row=1, column=1, padx=5, pady=5)
+
+        ttk.Label(input_frame, text="Дата (ГГГГ-ММ-ДД):").grid(row=1, column=2, padx=5, pady=5, sticky="e")
+        self.entry_date = ttk.Entry(input_frame, width=15)
+        self.entry_date.insert(0, datetime.now().strftime("%Y-%m-%d"))
+        self.entry_date.grid(row=1, column=3, padx=5, pady=5)
+
+        btn_add = ttk.Button(input_frame, text="➕ Добавить", command=self.add_expense)
+        btn_add.grid(row=2, column=0, columnspan=4, pady=10)
+
+        # Фильтры
+        ttk.Label(filter_frame, text="Категория:").grid(row=0, column=0, padx=5)
+        self.filter_cat_combo = ttk.Combobox(filter_frame, values=["Все", "Еда", "Транспорт", "Развлечения", "Здоровье", "Другое"], width=20)
+        self.filter_cat_combo.set("Все")
+        self.filter_cat_combo.grid(row=0, column=1, padx=5)
+
+        ttk.Label(filter_frame, text="Дата от:").grid(row=0, column=2, padx=5)
+        self.filter_date_entry = ttk.Entry(filter_frame, width=15)
+        self.filter_date_entry.grid(row=0, column=3, padx=5)
+
+        ttk.Button(filter_frame, text="🔍 Применить фильтр", command=self.apply_filter).grid(row=0, column=4, padx=5)
+        ttk.Button(filter_frame, text="❌ Сбросить", command=self.reset_filter).grid(row=0, column=5, padx=5)
+
+        self.label_filter_status = ttk.Label(filter_frame, text="")
+        self.label_filter_status.grid(row=1, column=0, columnspan=6, pady=5)
+
+        # Таблица
+        columns = ("ID", "Описание", "Сумма", "Категория", "Дата")
+        self.tree = ttk.Treeview(tree_frame, columns=columns, show="headings")
+        for col in columns:
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=150)
+
+        scrollbar = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+
+        self.tree.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        # Кнопка курса (опционально)
+        if CURRENCY_API:
+            ttk.Button(self.root, text="💱 Курс USD", command=self.show_exchange_rate).pack(pady=5)
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = ExpenseManager(root)
+    root.mainloop()
